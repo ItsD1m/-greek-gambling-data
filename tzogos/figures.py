@@ -169,5 +169,119 @@ def residuals(rows: list[dict], excess: dict[str, float], path: pathlib.Path) ->
     _save(fig, path)
 
 
+def money_scale(scale, deal, path: pathlib.Path) -> None:
+    """Οι απώλειες ανά χρονική μονάδα, με τη χορηγία τοποθετημένη πάνω τους."""
+    units = [
+        ("Ένα λεπτό", scale.per_minute),
+        ("Μία ώρα", scale.per_hour),
+        ("Ένα 24ωρο", scale.per_day),
+        ("Μία εβδομάδα", scale.per_day * 7),
+        ("Ένας μήνας", scale.ggr_eur / 12),
+        ("Ένας χρόνος", scale.ggr_eur),
+    ]
+    labels = [u[0] for u in units][::-1]
+    values = [u[1] for u in units][::-1]
+
+    fig, ax = plt.subplots(figsize=(8.5, 4.6))
+    ax.barh(labels, values, color=NEUTRAL, height=0.6)
+    ax.set_xscale("log")
+    annual = deal.per_year_eur
+    ax.axvline(annual, color=ABOVE, linewidth=2, zorder=3)
+    amount = f"{annual / 1e6:.2f}".replace(".", ",")
+    ax.annotate(
+        f"{deal.sponsor}: {amount} εκατ. €/έτος\nγια το όνομα του γηπέδου",
+        xy=(annual, len(labels) - 0.52), xytext=(8, 0),
+        textcoords="offset points", fontsize=9, color=ABOVE,
+        fontweight="bold", va="top",
+    )
+    for label, value in zip(labels, values):
+        ax.text(value * 1.12, label, _eur(value), va="center", fontsize=8.5, color=INK_SOFT)
+    ax.set_xlim(scale.per_minute / 3, scale.ggr_eur * 12)
+    ax.xaxis.set_major_formatter(matplotlib.ticker.FuncFormatter(lambda v, _: _eur(v)))
+    ax.xaxis.grid(True, color=GRID, linewidth=0.8)
+    ax.set_axisbelow(True)
+    ax.tick_params(axis="x", labelsize=8)
+    _style(ax, "Πόσα χάνουν οι Έλληνες παίκτες",
+           f"Καθαρές απώλειες, στοιχεία ΕΕΕΠ {scale.year}. Λογαριθμική κλίμακα.")
+    _save(fig, path)
+
+
+def protection_gap(addicted: float, requests: float, path: pathlib.Path) -> None:
+    """Πόσοι έχουν πρόβλημα, και πόσοι βρήκαν την πόρτα εξόδου."""
+    per_dot = 1000
+    dots = int(round(addicted / per_dot))
+    cols = 40
+    rows = -(-dots // cols)
+
+    fig, ax = plt.subplots(figsize=(8.5, 4.4))
+    xs = [i % cols for i in range(dots)]
+    ys = [-(i // cols) for i in range(dots)]
+    ax.scatter(xs, ys, s=26, color=NEUTRAL, marker="s", linewidths=0)
+    # Οι εννέα αιτήσεις: λιγότερο από ένα εκατοστό μιας κουκκίδας.
+    ax.scatter([0], [-rows - 1.4], s=26, color=ABOVE, marker="s", linewidths=0)
+    ax.annotate(
+        f"{requests:.0f} αιτήσεις αποκλεισμού σε όλη τη χρονιά\n"
+        f"(λιγότερες από το 1/100 μιας κουκκίδας)",
+        xy=(1.2, -rows - 1.4), fontsize=9.5, color=ABOVE,
+        fontweight="bold", va="center",
+    )
+    ax.annotate(
+        f"{addicted:,.0f} άνθρωποι με επικίνδυνο εθισμό".replace(",", "."),
+        xy=(0, 1.6), fontsize=9.5, color=INK_SOFT, va="center",
+    )
+    ax.set_xlim(-1.5, cols + 1)
+    ax.set_ylim(-rows - 3.2, 3)
+    ax.axis("off")
+    ax.set_title(
+        "Το μέτρο προστασίας που δεν χρησιμοποιεί κανείς\n"
+        "Κάθε τετράγωνο = 1.000 παίκτες με επικίνδυνο εθισμό",
+        color=INK, fontsize=13, loc="left", pad=14, linespacing=1.5,
+    )
+    ax.figure.set_facecolor(SURFACE)
+    _save(fig, path)
+
+
+def perception(shares: dict[str, float], path: pathlib.Path) -> None:
+    """Τι νομίζουν οι παίκτες ότι τους συμβαίνει."""
+    order = ["Χαμένος", "Μάλλον χαμένος", "Ούτε/ούτε", "Μάλλον κερδισμένος",
+             "Κερδισμένος", "ΔΓ/ΔΑ"]
+    colours = [NEUTRAL, NEUTRAL, "#d8d6d0", ABOVE, ABOVE, "#e6e4de"]
+    values = [shares[k] for k in order]
+
+    fig, ax = plt.subplots(figsize=(8.5, 2.5))
+    left = 0.0
+    for label, value, colour in zip(order, values, colours):
+        ax.barh([0], [value], left=left, color=colour, height=0.5)
+        if value >= 6:
+            ax.text(left + value / 2, 0, f"{value:.1f}%".replace(".", ","),
+                    ha="center", va="center", fontsize=9,
+                    color="#ffffff" if colour in (NEUTRAL, ABOVE) else INK_SOFT)
+        left += value
+    ax.set_xlim(0, 100)
+    ax.set_ylim(-0.6, 0.9)
+    ax.axis("off")
+    winners = shares["Μάλλον κερδισμένος"] + shares["Κερδισμένος"]
+    ax.text(0, 0.62, "χαμένοι", fontsize=9, color=INK_SOFT)
+    ax.text(100, 0.62, f"κερδισμένοι: {winners:.1f}%".replace(".", ","),
+            fontsize=9, color=ABOVE, fontweight="bold", ha="right")
+    ax.set_title(
+        "Ένας στους τρεις νομίζει ότι βγαίνει κερδισμένος\n"
+        "Αυτοαξιολόγηση παικτών σε μη αδειοδοτημένα παίγνια, έρευνα ΚΑΠΑ Research για την ΕΕΕΠ",
+        color=INK, fontsize=12.5, loc="left", pad=14, linespacing=1.5,
+    )
+    ax.figure.set_facecolor(SURFACE)
+    _save(fig, path)
+
+
+def _eur(value: float) -> str:
+    """Ελληνική μορφοποίηση. Η αντικατάσταση γίνεται ΜΟΝΟ στον αριθμό —
+    αλλιώς το «εκατ.» γίνεται «εκατ,»."""
+    if value >= 1e9:
+        return f"{value / 1e9:.2f}".replace(".", ",") + " δισ. €"
+    if value >= 1e6:
+        return f"{value / 1e6:.1f}".replace(".", ",") + " εκατ. €"
+    return f"{value:,.0f}".replace(",", ".") + " €"
+
+
 def _mean(values: list[float]) -> float:
     return sum(values) / len(values)

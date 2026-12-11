@@ -41,6 +41,12 @@ INDICATORS = {
         "tour_occ_ninat",
         dict(c_resid="FOR", unit="NR", nace_r2="I551-I553"),
     ),
+    # Μέσος ετήσιος ΚΑΘΑΡΟΣ μισθός, άγαμος χωρίς παιδιά στο 100% του μέσου
+    # μισθού. Η μονάδα μέτρησης για το «πόσο κοστίζει αυτό σε ανθρώπους».
+    "net_annual_wage": (
+        "earn_nt_net",
+        dict(currency="EUR", estruct="NET", ecase="P1_NCH_AW100"),
+    ),
 }
 
 
@@ -80,3 +86,21 @@ def fetch_all(year: int) -> dict[str, dict[str, float]]:
     for name, (dataset, filters) in INDICATORS.items():
         result[name] = fetch(dataset, time=str(year), **filters)
     return result
+
+
+def adult_population(geo: str, year: int) -> float:
+    """Πληθυσμός 18 ετών και άνω.
+
+    Η Eurostat δεν δημοσιεύει όριο στα 18 — μόνο πενταετείς ομάδες. Αφαιρούμε
+    τις ομάδες κάτω των 15 και τα τρία πέμπτα της ομάδας 15-19 (ηλικίες 15,
+    16, 17), υποθέτοντας ομοιόμορφη κατανομή μέσα στην ομάδα. Το σφάλμα της
+    παραδοχής είναι της τάξης του 0,2% του πληθυσμού και δεν επηρεάζει κανένα
+    συμπέρασμα· η παραδοχή δηλώνεται ώστε ο αριθμός να αναπαράγεται.
+    """
+    def one(age: str) -> float:
+        return fetch("demo_pjangroup", geo=geo, time=str(year), sex="T",
+                     unit="NR", age=age)[geo]
+
+    total = one("TOTAL")
+    children = one("Y_LT5") + one("Y5-9") + one("Y10-14")
+    return total - children - 0.6 * one("Y15-19")

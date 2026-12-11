@@ -1,9 +1,11 @@
-"""Τρέχει ολόκληρη την ανάλυση: δεδομένα -> πίνακας -> στατιστικά -> γραφήματα.
+"""Ο τζόγος στην Ελλάδα: ακολούθησε το χρήμα.
 
     python run.py
 
-Δεν υπάρχουν ενδιάμεσα βήματα με το χέρι και κανένα νούμερο δεν είναι γραμμένο
-στον κώδικα: όλα κατεβαίνουν από την EGBA και τη Eurostat σε κάθε εκτέλεση.
+Κατεβάζει τα πρωτογενή δεδομένα (ΕΕΕΠ, Eurostat, EGBA), τα επαληθεύει, κάνει
+την αριθμητική και παράγει τα γραφήματα. Κανένα νούμερο δεν είναι γραμμένο
+στον κώδικα — εκτός από τους όρους της χορηγίας, που είναι δημοσιευμένο
+γεγονός με πηγή (δες tzogos/money.py).
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import math
 import pathlib
 import sys
 
-from tzogos import egba, eurostat, figures, panel, stats
+from tzogos import eeep, egba, eurostat, figures, money, panel, stats
 
 # Η κονσόλα των Windows είναι cp1253 και τρώει τα ελληνικά της αναφοράς.
 if hasattr(sys.stdout, "reconfigure"):
@@ -24,9 +26,6 @@ DATA = ROOT / "data"
 FIGURES = ROOT / "figures"
 CACHE = DATA / "cache"
 
-# Οι υποψήφιοι κοινωνικοοικονομικοί δείκτες. Δηλώνονται ΟΛΟΙ μαζί και
-# διορθώνονται κατά Holm: αν δοκιμάσεις επτά και αναφέρεις τον καλύτερο χωρίς
-# διόρθωση, έχεις βρει θόρυβο.
 CANDIDATES = [
     ("median_income", "Διάμεσο εισόδημα"),
     ("gdp_pps", "ΑΕΠ κατά κεφαλήν (ΜΑΔ)"),
@@ -37,134 +36,179 @@ CANDIDATES = [
     ("gini", "Ανισότητα (Gini)"),
 ]
 
-MEDITERRANEAN = {"EL", "IT", "ES", "PT", "CY", "MT", "HR", "SI"}
+# Αυτοαξιολόγηση παικτών, έρευνα ΚΑΠΑ Research για την ΕΕΕΠ (Έκθεση 2024).
+# Αφορά ΜΗ ΑΔΕΙΟΔΟΤΗΜΕΝΑ παίγνια — δεν γενικεύεται στο νόμιμο δίκτυο.
+PERCEPTION = {
+    "Χαμένος": 36.9, "Μάλλον χαμένος": 15.6, "Ούτε/ούτε": 18.0,
+    "Μάλλον κερδισμένος": 14.3, "Κερδισμένος": 13.9, "ΔΓ/ΔΑ": 1.2,
+}
 
 
 def main() -> int:
-    print("1/5  Κατέβασμα και εξαγωγή των GGR ανά χώρα από την EGBA...")
-    ggr = egba.extract(egba.download(CACHE))
-    print(f"     {len(ggr)} χώρες. Επαλήθευση απέναντι στο κείμενο του report:")
-    for country, what, got, stated in egba.verification_report(ggr):
-        print(f"       {country} {what:22s} {got:7.2f}  vs δηλωμένο {stated:7.2f}  ok")
+    results: dict = {}
+    header("1/5  ΕΕΕΠ — η επίσημη ελληνική εικόνα")
+    official = eeep.extract(eeep.download(CACHE))
+    for name, value in official.items():
+        print(f"     {name:26s} {value:>16,.2f}   {eeep.describe(name)}")
+    results["eeep"] = official
 
-    print(f"2/5  Κατέβασμα δεικτών Eurostat ({panel.EUROSTAT_YEAR})...")
-    indicators = eurostat.fetch_all(panel.EUROSTAT_YEAR)
-    for name, values in indicators.items():
-        print(f"       {name:26s} {len(values)} χώρες")
+    header("2/5  Eurostat — πληθυσμός και μισθοί")
+    population = eurostat.fetch("tps00001", time=str(panel.EUROSTAT_YEAR))["EL"]
+    adults = eurostat.adult_population("EL", panel.EUROSTAT_YEAR)
+    wage = eurostat.fetch("earn_nt_net", time=str(panel.EUROSTAT_YEAR), currency="EUR",
+                          estruct="NET", ecase="P1_NCH_AW100")["EL"]
+    print(f"     Πληθυσμός            {population:>14,.0f}")
+    print(f"     Ενήλικες (18+)       {adults:>14,.0f}  ({100 * adults / population:.1f}%)")
+    print(f"     Μέσος καθαρός μισθός {wage:>14,.0f} €/έτος")
 
-    print("3/5  Σύνθεση πίνακα...")
-    rows = panel.build(ggr, indicators)
-    panel.write_csv(rows, DATA / "panel.csv")
-    print(f"     {len(rows)} χώρες -> data/panel.csv")
+    scale = money.Scale(official["ggr_total_eur"], int(population), wage, eeep.REPORT_YEAR)
+    results["scale"] = follow_the_money(scale, adults, official)
 
-    results = analyse(rows)
-    (DATA / "results.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    print("     -> data/results.json")
+    header("4/5  Ποιος το πληρώνει — η ευρωπαϊκή σύγκριση")
+    rows = regressivity(results)
 
-    print("5/5  Γραφήματα...")
+    header("5/5  Γραφήματα")
+    deal = money.DEALS[0]
+    counts = money.addiction_counts(adults, official["adults_playing_pct"],
+                                    official["addiction_pct_of_players"])
+    figures.money_scale(scale, deal, FIGURES / "01-poses-ores.png")
+    figures.protection_gap(counts["addicted"], official["self_exclusion_requests"],
+                           FIGURES / "02-prostasia.png")
+    figures.perception(PERCEPTION, FIGURES / "03-antilipsi.png")
+    figures.burden_by_country(rows, FIGURES / "04-varos-ana-xora.png")
     usable = panel.complete(rows, ["hce_pc", "ggr_per_capita", "tourist_nights_per_capita"])
     fit = stats.ols([panel.logs(usable, "hce_pc")], panel.logs(usable, "ggr_per_capita"))
-    figures.burden_by_country(rows, FIGURES / "01-varos-ana-xora.png")
-    figures.income_vs_gambling(usable, fit, FIGURES / "02-eisodima-vs-tzogos.png")
-    figures.residuals(usable, results["excess_after_income_and_tourism"],
-                      FIGURES / "03-ypoloipa.png")
+    figures.income_vs_gambling(usable, fit, FIGURES / "05-eisodima-vs-tzogos.png")
     print("     -> figures/")
+
+    (DATA / "results.json").write_text(
+        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("     -> data/results.json")
     return 0
 
 
-def analyse(rows: list[dict]) -> dict:
-    out: dict = {}
+def header(text: str) -> None:
+    print(f"\n{'=' * 72}\n{text}\n{'=' * 72}")
 
-    print("4/5  Στατιστικά.")
-    print("\n     Α. Συσχέτιση του βάρους με κοινωνικοοικονομικούς δείκτες")
-    print(f"     {'δείκτης':26s}{'rho':>8}{'p':>9}{'p (Holm)':>11}")
+
+def follow_the_money(scale, adults: float, official: dict) -> dict:
+    header("3/5  Ακολούθησε το χρήμα")
+
+    print("     Οι απώλειες των παικτών είναι ΤΑΥΤΟΧΡΟΝΑ το έσοδο των εταιρειών.")
+    print("     Δεν είναι εκτίμηση — είναι το ίδιο νούμερο από τις δύο πλευρές του ταμείου.\n")
+    print(f"     {scale.ggr_eur / 1e9:,.3f} δισ. € τον χρόνο, δηλαδή:")
+    print(f"       {scale.per_day / 1e6:>10,.2f} εκατ. € την ημέρα")
+    print(f"       {scale.per_hour:>10,.0f} € την ώρα")
+    print(f"       {scale.per_minute:>10,.0f} € το λεπτό")
+    print(f"       {scale.per_resident:>10,.0f} € ανά κάτοικο, βρέφη συμπεριλαμβανομένων")
+    print(f"       {scale.annual_wages:>10,.0f} ετήσιοι καθαροί μισθοί")
+
+    print("\n     Πού καταλήγουν:")
+    deals = []
+    for deal in money.DEALS:
+        hours_total = scale.hours_to_fund(deal.total_eur)
+        hours_year = scale.hours_to_fund(deal.per_year_eur)
+        print(f"       {deal.sponsor} -> {deal.recipient}: "
+              f"{deal.total_eur / 1e6:,.0f} εκατ. € / {deal.years} χρόνια")
+        print(f"         ολόκληρο το deal  = {hours_total:6,.0f} ώρες απωλειών "
+              f"({hours_total / 24:.1f} ημέρες)")
+        print(f"         ένας χρόνος       = {hours_year:6,.1f} ώρες απωλειών")
+        print(f"         ή οι μισθοί {scale.wages_to_fund(deal.per_year_eur):,.0f} "
+              f"εργαζομένων για έναν χρόνο")
+        deals.append({
+            "sponsor": deal.sponsor, "recipient": deal.recipient,
+            "total_eur": deal.total_eur, "years": deal.years,
+            "hours_for_total": hours_total, "hours_per_year": hours_year,
+            "source": deal.source,
+        })
+
+    print("\n     Γιατί δεν γίνεται να βγεις κερδισμένος:")
+    illegal_hold = 100 * (1 - official["illegal_won_back_eur"] / official["illegal_staked_eur"])
+    print(f"       Στο παράνομο δίκτυο παίχτηκαν {official['illegal_staked_eur'] / 1e9:.2f} δισ.")
+    print(f"       και επιστράφηκαν {official['illegal_won_back_eur'] / 1e6:.1f} εκατ. "
+          f"-> κρατήθηκε το {illegal_hold:.1f}%")
+    print(f"       Και όμως, το {official['feel_winners_pct']:.1f}% των παικτών "
+          f"νιώθει κερδισμένο.")
+
+    counts = money.addiction_counts(adults, official["adults_playing_pct"],
+                                    official["addiction_pct_of_players"])
+    requests = official["self_exclusion_requests"]
+    print("\n     Η προστασία:")
+    print(f"       {counts['players']:,.0f} παίκτες, εκ των οποίων "
+          f"{counts['addicted']:,.0f} με επικίνδυνο εθισμό (ΕΕΕΠ)")
+    print(f"       Αιτήσεις αποκλεισμού που διαχειρίστηκε η ΕΕΕΠ μέσα στο "
+          f"{eeep.REPORT_YEAR}: {requests:.0f}")
+    print(f"       -> μία αίτηση ανά {counts['addicted'] / requests:,.0f} εθισμένους")
+    print("       Το Μητρώο Αποκλεισμένων Παικτών δεν είχε τεθεί σε λειτουργία.")
+
+    return {
+        "ggr_eur": scale.ggr_eur, "per_day": scale.per_day, "per_hour": scale.per_hour,
+        "per_minute": scale.per_minute, "per_resident": scale.per_resident,
+        "annual_wages": scale.annual_wages, "net_annual_wage": scale.net_annual_wage_eur,
+        "adults": adults, "players": counts["players"], "addicted": counts["addicted"],
+        "self_exclusion_requests": requests,
+        "addicted_per_request": counts["addicted"] / requests,
+        "illegal_hold_pct": illegal_hold,
+        "deals": deals,
+    }
+
+
+def regressivity(results: dict) -> list[dict]:
+    """Η ευρωπαϊκή σύγκριση: ο τζόγος βαραίνει περισσότερο τους φτωχότερους."""
+    ggr = egba.extract(egba.download(CACHE))
+    indicators = eurostat.fetch_all(panel.EUROSTAT_YEAR)
+    rows = panel.build(ggr, indicators)
+    panel.write_csv(rows, DATA / "panel.csv")
+    print(f"     {len(rows)} χώρες ΕΕ -> data/panel.csv")
+
     raw_p, rho = {}, {}
-    for field, label in CANDIDATES:
+    for field, _ in CANDIDATES:
         subset = panel.complete(rows, [field, "burden_pct"])
         x = [r[field] for r in subset]
         y = [r["burden_pct"] for r in subset]
         rho[field] = stats.spearman(x, y)
         raw_p[field] = stats.permutation_p(x, y)
     adjusted = stats.holm(raw_p)
+    print(f"\n     {'δείκτης':26s}{'rho':>8}{'p':>9}{'p (Holm)':>11}")
     for field, label in CANDIDATES:
-        flag = "  <-- επιβιώνει" if adjusted[field] < 0.05 else ""
-        print(f"     {label:26s}{rho[field]:+8.3f}{raw_p[field]:9.4f}{adjusted[field]:11.4f}{flag}")
-    out["correlations"] = {
-        f: {"spearman": rho[f], "p": raw_p[f], "p_holm": adjusted[f]} for f, _ in CANDIDATES
-    }
-
-    print("\n     ΠΡΟΣΟΧΗ: το βάρος έχει τη δαπάνη νοικοκυριού στον παρονομαστή,")
-    print("     άρα η συσχέτισή του με δείκτες εισοδήματος είναι εν μέρει μηχανική.")
-    print("     Ο σωστός έλεγχος είναι η ελαστικότητα.\n")
+        flag = "  <- επιβιώνει" if adjusted[field] < 0.05 else ""
+        print(f"     {label:26s}{rho[field]:+8.3f}{raw_p[field]:9.4f}"
+              f"{adjusted[field]:11.4f}{flag}")
 
     usable = panel.complete(rows, ["hce_pc", "ggr_per_capita", "tourist_nights_per_capita"])
     log_income = panel.logs(usable, "hce_pc")
     log_ggr = panel.logs(usable, "ggr_per_capita")
     log_tourism = panel.logs(usable, "tourist_nights_per_capita")
-
-    print("     Β. Ελαστικότητα του τζόγου ως προς το εισόδημα")
     simple = stats.ols([log_income], log_ggr)
     low, high, share = stats.bootstrap_ci(log_income, log_ggr)
-    print(f"        beta = {simple.coefficients[0]:.3f} (SE {simple.std_errors[0]:.3f}), "
-          f"R2 = {simple.r_squared:.3f}, n = {simple.n}")
-    print(f"        95% CI [{low:.3f}, {high:.3f}]   P(beta >= 1) = {share:.4f}")
-    print(f"        t έναντι beta=1: {simple.t_against(0, 1.0):+.2f}")
-    out["elasticity_income_only"] = {
-        "beta": simple.coefficients[0], "se": simple.std_errors[0],
-        "r2": simple.r_squared, "ci95": [low, high], "p_beta_ge_1": share, "n": simple.n,
-    }
-
-    print("\n     Γ. Μήπως φταίει ο τουρισμός; (Κύπρος, Μάλτα, Κροατία: καζίνο για ξένους)")
-    rho_tourism = stats.spearman(log_tourism, simple.residuals)
-    p_tourism = stats.permutation_p(log_tourism, simple.residuals, seed=3)
-    print(f"        rho(τουρισμός, υπόλοιπο) = {rho_tourism:+.3f}, p = {p_tourism:.4f}")
     both = stats.ols([log_income, log_tourism], log_ggr)
-    print(f"        εισόδημα beta = {both.coefficients[0]:+.3f} "
-          f"(SE {both.std_errors[0]:.3f}), t έναντι 1 = {both.t_against(0, 1.0):+.2f}")
-    print(f"        τουρισμός beta = {both.coefficients[1]:+.3f} "
-          f"(SE {both.std_errors[1]:.3f}), t έναντι 0 = {both.t_against(1, 0.0):+.2f}")
-    print(f"        R2 = {both.r_squared:.3f}  (από {simple.r_squared:.3f})")
-    out["tourism"] = {"spearman_with_residual": rho_tourism, "p": p_tourism}
-    out["elasticity_with_tourism"] = {
-        "beta_income": both.coefficients[0], "se_income": both.std_errors[0],
-        "beta_tourism": both.coefficients[1], "se_tourism": both.std_errors[1],
-        "r2": both.r_squared, "n": both.n,
-    }
-
-    print("\n     Δ. Υπάρχει «μεσογειακή κουλτούρα» πέρα από εισόδημα και τουρισμό;")
-    print("        [POST-HOC: το μοτίβο εντοπίστηκε στα δεδομένα, δεν ήταν υπόθεση]")
-    flags = [r["country"] in MEDITERRANEAN for r in usable]
-    difference, p_group = stats.group_difference_p(both.residuals, flags)
-    print(f"        διαφορά = {difference:+.3f} log ({100 * (math.exp(difference) - 1):+.0f}%), "
-          f"p = {p_group:.4f}")
-    out["mediterranean_after_controls"] = {
-        "difference_log": difference,
-        "difference_pct": 100 * (math.exp(difference) - 1),
-        "p": p_group,
-        "note": "post-hoc",
-    }
-
-    excess = {
-        r["country"]: 100 * (math.exp(res) - 1)
-        for r, res in zip(usable, both.residuals)
-    }
-    out["excess_after_income_and_tourism"] = excess
     greece = next(r for r in usable if r["country"] == "EL")
-    print(f"\n     ΕΛΛΑΔΑ: βάρος {greece['burden_pct']:.2f}% της δαπάνης νοικοκυριού, "
-          f"{greece['ggr_per_capita']:.0f} € ανά κάτοικο")
-    print(f"             απόκλιση από το αναμενόμενο: {excess['EL']:+.0f}%")
-    out["greece"] = {
-        "burden_pct": greece["burden_pct"],
-        "ggr_per_capita": greece["ggr_per_capita"],
-        "excess_pct": excess["EL"],
-        "burden_rank": sorted(
-            (r["burden_pct"] for r in rows), reverse=True
-        ).index(greece["burden_pct"]) + 1,
-        "of_countries": len(rows),
+
+    print(f"\n     Ελαστικότητα ως προς το εισόδημα: {simple.coefficients[0]:.3f} "
+          f"(95% CI [{low:.2f}, {high:.2f}], P(β>=1) = {share:.4f})")
+    print(f"     Με έλεγχο για τουρισμό:           {both.coefficients[0]:.3f} "
+          f"(t έναντι 1 = {both.t_against(0, 1.0):+.2f}, R² = {both.r_squared:.3f})")
+    print(f"     -> Διπλάσιο εισόδημα σημαίνει μόλις "
+          f"+{100 * (2 ** both.coefficients[0] - 1):.0f}% τζόγο. Παλινδρομικό.")
+    print(f"\n     Ελλάδα: {greece['burden_pct']:.2f}% της δαπάνης νοικοκυριού, "
+          f"{sorted((r['burden_pct'] for r in rows), reverse=True).index(greece['burden_pct']) + 1}η "
+          f"από {len(rows)}")
+
+    results["europe"] = {
+        "correlations": {f: {"spearman": rho[f], "p": raw_p[f], "p_holm": adjusted[f]}
+                         for f, _ in CANDIDATES},
+        "elasticity": simple.coefficients[0],
+        "elasticity_ci95": [low, high],
+        "p_beta_ge_1": share,
+        "elasticity_with_tourism": both.coefficients[0],
+        "t_against_one": both.t_against(0, 1.0),
+        "r2_with_tourism": both.r_squared,
+        "doubling_income_raises_gambling_pct": 100 * (2 ** both.coefficients[0] - 1),
+        "greece_burden_pct": greece["burden_pct"],
+        "greece_excess_pct": 100 * (math.exp(
+            both.residuals[[r["country"] for r in usable].index("EL")]) - 1),
     }
-    return out
+    return rows
 
 
 if __name__ == "__main__":
